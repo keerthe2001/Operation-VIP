@@ -8,6 +8,13 @@ DATABASE_URL = os.environ.get(
 )
 
 
+# Hosts like Render and Heroku hand out postgres:// URLs; SQLAlchemy needs the driver named.
+for _old in ("postgres://", "postgresql://"):
+    if DATABASE_URL.startswith(_old):
+        DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len(_old):]
+        break
+
+
 class Base(DeclarativeBase):
     pass
 
