@@ -1,0 +1,79 @@
+from datetime import date
+
+from sqlalchemy import Date, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+class Student(Base):
+    __tablename__ = "students"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    reg_no: Mapped[str] = mapped_column(String(30), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    dept: Mapped[str] = mapped_column(String(20), index=True)
+    year: Mapped[int] = mapped_column(Integer)
+    shift: Mapped[int] = mapped_column(Integer)
+
+
+class Room(Base):
+    __tablename__ = "rooms"
+    __table_args__ = (UniqueConstraint("building", "room_no"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    building: Mapped[str] = mapped_column(String(60))
+    room_no: Mapped[str] = mapped_column(String(20))
+    capacity: Mapped[int] = mapped_column(Integer)
+
+
+class Faculty(Base):
+    __tablename__ = "faculty"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    staff_code: Mapped[str] = mapped_column(String(30), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    dept: Mapped[str] = mapped_column(String(20))
+
+
+class Exam(Base):
+    __tablename__ = "exams"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_code: Mapped[str] = mapped_column(String(30))
+    subject_name: Mapped[str] = mapped_column(String(150))
+    dept: Mapped[str] = mapped_column(String(20))
+    year: Mapped[int] = mapped_column(Integer)
+    exam_date: Mapped[date] = mapped_column(Date, index=True)
+    shift: Mapped[int] = mapped_column(Integer)
+
+
+class Allocation(Base):
+    __tablename__ = "allocations"
+    __table_args__ = (
+        UniqueConstraint("student_id", "exam_date", "shift"),
+        UniqueConstraint("room_id", "exam_date", "shift", "seat_no"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id", ondelete="CASCADE"))
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"))
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"))
+    seat_no: Mapped[int] = mapped_column(Integer)
+    exam_date: Mapped[date] = mapped_column(Date, index=True)
+    shift: Mapped[int] = mapped_column(Integer)
+
+    exam: Mapped[Exam] = relationship(lazy="joined")
+    student: Mapped[Student] = relationship(lazy="joined")
+    room: Mapped[Room] = relationship(lazy="joined")
+
+
+class Invigilation(Base):
+    __tablename__ = "invigilations"
+    __table_args__ = (
+        UniqueConstraint("faculty_id", "exam_date", "shift"),
+        UniqueConstraint("room_id", "exam_date", "shift"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    faculty_id: Mapped[int] = mapped_column(ForeignKey("faculty.id", ondelete="CASCADE"))
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"))
+    exam_date: Mapped[date] = mapped_column(Date, index=True)
+    shift: Mapped[int] = mapped_column(Integer)
+
+    faculty: Mapped[Faculty] = relationship(lazy="joined")
+    room: Mapped[Room] = relationship(lazy="joined")

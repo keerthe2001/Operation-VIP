@@ -1,0 +1,86 @@
+const TOKEN_KEY = "examcell_token";
+
+export const auth = {
+  get token() {
+    return localStorage.getItem(TOKEN_KEY);
+  },
+  set(token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  },
+  clear() {
+    localStorage.removeItem(TOKEN_KEY);
+  },
+};
+
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request(method, path, { body, params, form, raw } = {}) {
+  let url = `/api${path}`;
+  if (params) url += `?${new URLSearchParams(params)}`;
+  const headers = {};
+  if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
+  let payload;
+  if (form) payload = form;
+  else if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  const res = await fetch(url, { method, headers, body: payload });
+  if (res.status === 401 && auth.token && path !== "/login") {
+    auth.clear();
+    window.location.assign("/admin/login");
+  }
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data.detail === "string") msg = data.detail;
+      else if (Array.isArray(data.detail))
+        msg = data.detail.map((d) => `${d.loc?.slice(-1)[0]}: ${d.msg}`).join("; ");
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(msg, res.status);
+  }
+  return raw ? res : res.json();
+}
+
+export const api = {
+  get: (path, params) => request("GET", path, { params }),
+  post: (path, body) => request("POST", path, { body }),
+  del: (path, params) => request("DELETE", path, { params }),
+  upload: (path, file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request("POST", path, { form });
+  },
+  download: async (path, params, filename) => {
+    const res = await request("GET", path, { params, raw: true });
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+};
+
+export const DEPT_ORDER = ["BCA", "BCOM", "BSC"];
+export const sortDepts = (depts) =>
+  [...depts].sort((a, b) => {
+    const ia = DEPT_ORDER.indexOf(a), ib = DEPT_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+
+export function fmtDate(iso) {
+  if (!iso) return "";
+  const d = new Date(`${iso}T00:00:00`);
+  return d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+
+export const shiftLabel = (s) => `Shift ${s}`;

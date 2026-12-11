@@ -1,0 +1,10 @@
+subject_code,subject_name,dept,year,exam_date,shift
+BCA101,Programming in C,BCA,1,2026-12-15,2
+COM101,Financial Accounting,BCOM,1,2026-12-15,2
+BSC101,Engineering Physics,BSC,1,2026-12-15,2
+BCA201,Data Structures,BCA,2,2026-12-15,2
+COM201,Cost Accounting,BCOM,2,2026-12-15,2
+BSC201,Organic Chemistry,BSC,2,2026-12-15,2
+BCA301,Python Programming,BCA,3,2026-12-16,2
+COM301,Auditing,BCOM,3,2026-12-16,2
+BSC301,Quantum Physics,BSC,3,2026-12-16,2
