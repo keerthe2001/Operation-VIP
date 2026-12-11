@@ -1,6 +1,6 @@
 from datetime import date
 
-from sqlalchemy import Date, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, true, Date, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -14,6 +14,8 @@ class Student(Base):
     dept: Mapped[str] = mapped_column(String(20), index=True)
     year: Mapped[int] = mapped_column(Integer)
     shift: Mapped[int] = mapped_column(Integer)
+    # Students who are not eligible (e.g. attendance shortage) are never seated.
+    eligible: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
 
 
 class Room(Base):
@@ -23,6 +25,7 @@ class Room(Base):
     building: Mapped[str] = mapped_column(String(60))
     room_no: Mapped[str] = mapped_column(String(20))
     capacity: Mapped[int] = mapped_column(Integer)
+    floor: Mapped[str] = mapped_column(String(30), default="", server_default="")
 
 
 class Faculty(Base):
@@ -42,6 +45,8 @@ class Exam(Base):
     year: Mapped[int] = mapped_column(Integer)
     exam_date: Mapped[date] = mapped_column(Date, index=True)
     shift: Mapped[int] = mapped_column(Integer)
+    start_time: Mapped[str] = mapped_column(String(5), default="", server_default="")  # "HH:MM"
+    end_time: Mapped[str] = mapped_column(String(5), default="", server_default="")
 
 
 class Allocation(Base):

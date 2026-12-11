@@ -172,7 +172,7 @@ export default function Allocate() {
               <div className="card room-card" key={`${r.building}-${r.room_no}`}>
                 <div className="room-top">
                   <div>
-                    <span className="muted small">{r.building}</span>
+                    <span className="muted small">{r.building}{r.floor && ` · ${r.floor}`}</span>
                     <strong className="room-no">Room {r.room_no}</strong>
                   </div>
                   <span className="pill">{r.filled}/{r.capacity}</span>

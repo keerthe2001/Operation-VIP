@@ -53,6 +53,7 @@ async function request(method, path, { body, params, form, raw } = {}) {
 export const api = {
   get: (path, params) => request("GET", path, { params }),
   post: (path, body) => request("POST", path, { body }),
+  put: (path, body) => request("PUT", path, { body }),
   del: (path, params) => request("DELETE", path, { params }),
   upload: (path, file) => {
     const form = new FormData();
@@ -84,3 +85,16 @@ export function fmtDate(iso) {
 }
 
 export const shiftLabel = (s) => `Shift ${s}`;
+
+/** "13:30" -> "1:30 PM" */
+export function fmtTime(t) {
+  if (!t) return "";
+  const [h, m] = t.split(":").map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+export const timeRange = (start, end) =>
+  start ? (end ? `${fmtTime(start)} – ${fmtTime(end)}` : `From ${fmtTime(start)}`) : "";
+
+/** "Main Block · Ground floor · Room 101" */
+export const place = (r) => [r.building, r.floor, `Room ${r.room_no}`].filter(Boolean).join(" · ");

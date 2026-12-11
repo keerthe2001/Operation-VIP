@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, fmtDate } from "../api.js";
+import { api, fmtDate, timeRange } from "../api.js";
 import { Alert, DeptTag, Empty, SearchBox } from "../components.jsx";
 
 export default function FacultyPortal() {
@@ -64,8 +64,14 @@ export default function FacultyPortal() {
                   {data.duties.map((d, i) => (
                     <tr key={i}>
                       <td data-label="Date">{fmtDate(d.date)}</td>
-                      <td data-label="Shift">{d.shift}</td>
-                      <td data-label="Building">{d.building}</td>
+                      <td data-label="Shift">
+                        {d.shift}
+                        {d.start_time && <span className="muted small"> · {timeRange(d.start_time, d.end_time)}</span>}
+                      </td>
+                      <td data-label="Building">
+                        {d.building}
+                        {d.floor && <span className="muted small"> · {d.floor}</span>}
+                      </td>
                       <td data-label="Room"><strong>{d.room_no}</strong></td>
                       <td data-label="Subjects" className="mono small">{d.subjects.join(", ")}</td>
                     </tr>

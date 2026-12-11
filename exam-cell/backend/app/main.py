@@ -24,6 +24,7 @@ from .models import Allocation, Exam, Faculty, Invigilation, Room, Student
 @asynccontextmanager
 async def lifespan(_app):
     dbmod.Base.metadata.create_all(dbmod.engine)
+    dbmod.add_missing_columns(dbmod.engine)
     if os.environ.get("SEED", "1") != "0":
         with dbmod.SessionLocal() as s:
             seed_if_empty(s)
@@ -45,6 +46,9 @@ class Clean(BaseModel):
         return v.strip() if isinstance(v, str) else v
 
 
+TIME = r"^$|^([01]\d|2[0-3]):[0-5]\d$"
+
+
 class LoginIn(BaseModel):
     password: str
 
@@ -55,12 +59,14 @@ class StudentIn(Clean):
     dept: str = Field(min_length=1, max_length=20)
     year: int = Field(ge=1, le=10)
     shift: int = Field(ge=1, le=10)
+    eligible: bool = True
 
 
 class RoomIn(Clean):
     building: str = Field(min_length=1, max_length=60)
     room_no: str = Field(min_length=1, max_length=20)
     capacity: int = Field(ge=1, le=1000)
+    floor: str = Field(default="", max_length=30)
 
 
 class FacultyIn(Clean):
@@ -76,6 +82,8 @@ class ExamIn(Clean):
     year: int = Field(ge=1, le=10)
     exam_date: date
     shift: int = Field(ge=1, le=10)
+    start_time: str = Field(default="", pattern=TIME)
+    end_time: str = Field(default="", pattern=TIME)
 
 
 class AllocateIn(BaseModel):
@@ -84,14 +92,36 @@ class AllocateIn(BaseModel):
     depts: list[str]
 
 
+class SeatMoveIn(BaseModel):
+    room_id: int
+    seat_no: int = Field(ge=1)
+
+
+class InvigilatorIn(BaseModel):
+    date: date
+    shift: int
+    room_id: int
+    faculty_id: int | None = None
+
+
 def row(obj, *cols):
     return {c: getattr(obj, c) for c in ("id", *cols)}
 
 
-STUDENT_COLS = ("reg_no", "name", "dept", "year", "shift")
-ROOM_COLS = ("building", "room_no", "capacity")
+STUDENT_COLS = ("reg_no", "name", "dept", "year", "shift", "eligible")
+ROOM_COLS = ("building", "room_no", "floor", "capacity")
 FACULTY_COLS = ("staff_code", "name", "dept")
-EXAM_COLS = ("subject_code", "subject_name", "dept", "year", "exam_date", "shift")
+EXAM_COLS = ("subject_code", "subject_name", "dept", "year", "exam_date", "shift", "start_time", "end_time")
+UPPER = ("reg_no", "staff_code", "subject_code", "dept")
+
+
+def _data(body: BaseModel) -> dict:
+    data = body.model_dump()
+    for k in UPPER:
+        if k in data:
+            data[k] = data[k].upper()
+    return data
+
 
 # ---------- auth ----------
 
@@ -106,13 +136,27 @@ def login(body: LoginIn):
 # ---------- CRUD ----------
 
 
-def _create(db: Session, obj, what: str):
-    db.add(obj)
+def _commit(db: Session, what: str):
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, f"That {what} already exists")
+
+
+def _create(db: Session, obj, what: str):
+    db.add(obj)
+    _commit(db, what)
+    return obj
+
+
+def _update(db: Session, model, id_: int, data: dict, what: str):
+    obj = db.get(model, id_)
+    if not obj:
+        raise HTTPException(404, "Not found")
+    for k, v in data.items():
+        setattr(obj, k, v)
+    _commit(db, what)
     return obj
 
 
@@ -138,10 +182,12 @@ def list_students(q: str = "", db: Session = Depends(get_db)):
 
 @app.post("/api/students", dependencies=admin)
 def add_student(body: StudentIn, db: Session = Depends(get_db)):
-    data = body.model_dump()
-    data["reg_no"] = data["reg_no"].upper()
-    data["dept"] = data["dept"].upper()
-    return row(_create(db, Student(**data), "register number"), *STUDENT_COLS)
+    return row(_create(db, Student(**_data(body)), "register number"), *STUDENT_COLS)
+
+
+@app.put("/api/students/{id_}", dependencies=admin)
+def edit_student(id_: int, body: StudentIn, db: Session = Depends(get_db)):
+    return row(_update(db, Student, id_, _data(body), "register number"), *STUDENT_COLS)
 
 
 @app.delete("/api/students/{id_}", dependencies=admin)
@@ -154,13 +200,21 @@ def list_rooms(q: str = "", db: Session = Depends(get_db)):
     stmt = select(Room).order_by(Room.id)
     if q:
         like = f"%{q.strip()}%"
-        stmt = stmt.where(or_(Room.building.ilike(like), Room.room_no.ilike(like)))
+        stmt = stmt.where(or_(Room.building.ilike(like), Room.room_no.ilike(like), Room.floor.ilike(like)))
     return [row(r, *ROOM_COLS) for r in db.scalars(stmt)]
 
 
 @app.post("/api/rooms", dependencies=admin)
 def add_room(body: RoomIn, db: Session = Depends(get_db)):
-    return row(_create(db, Room(**body.model_dump()), "room"), *ROOM_COLS)
+    return row(_create(db, Room(**_data(body)), "room"), *ROOM_COLS)
+
+
+@app.put("/api/rooms/{id_}", dependencies=admin)
+def edit_room(id_: int, body: RoomIn, db: Session = Depends(get_db)):
+    used = db.scalar(select(func.max(Allocation.seat_no)).where(Allocation.room_id == id_)) or 0
+    if body.capacity < used:
+        raise HTTPException(400, f"Seat {used} is in use in this room. Clear or move those students first.")
+    return row(_update(db, Room, id_, _data(body), "room"), *ROOM_COLS)
 
 
 @app.delete("/api/rooms/{id_}", dependencies=admin)
@@ -171,9 +225,7 @@ def delete_room(id_: int, db: Session = Depends(get_db)):
 @app.get("/api/faculty", dependencies=admin)
 def list_faculty(q: str = "", db: Session = Depends(get_db)):
     duties = dict(
-        db.execute(
-            select(Invigilation.faculty_id, func.count()).group_by(Invigilation.faculty_id)
-        ).all()
+        db.execute(select(Invigilation.faculty_id, func.count()).group_by(Invigilation.faculty_id)).all()
     )
     stmt = select(Faculty).order_by(Faculty.staff_code)
     if q:
@@ -186,10 +238,12 @@ def list_faculty(q: str = "", db: Session = Depends(get_db)):
 
 @app.post("/api/faculty", dependencies=admin)
 def add_faculty(body: FacultyIn, db: Session = Depends(get_db)):
-    data = body.model_dump()
-    data["staff_code"] = data["staff_code"].upper()
-    data["dept"] = data["dept"].upper()
-    return row(_create(db, Faculty(**data), "staff code"), *FACULTY_COLS)
+    return row(_create(db, Faculty(**_data(body)), "staff code"), *FACULTY_COLS)
+
+
+@app.put("/api/faculty/{id_}", dependencies=admin)
+def edit_faculty(id_: int, body: FacultyIn, db: Session = Depends(get_db)):
+    return row(_update(db, Faculty, id_, _data(body), "staff code"), *FACULTY_COLS)
 
 
 @app.delete("/api/faculty/{id_}", dependencies=admin)
@@ -205,10 +259,18 @@ def list_exams(db: Session = Depends(get_db)):
 
 @app.post("/api/exams", dependencies=admin)
 def add_exam(body: ExamIn, db: Session = Depends(get_db)):
-    data = body.model_dump()
-    data["subject_code"] = data["subject_code"].upper()
-    data["dept"] = data["dept"].upper()
-    return row(_create(db, Exam(**data), "exam"), *EXAM_COLS)
+    return row(_create(db, Exam(**_data(body)), "exam"), *EXAM_COLS)
+
+
+@app.put("/api/exams/{id_}", dependencies=admin)
+def edit_exam(id_: int, body: ExamIn, db: Session = Depends(get_db)):
+    exam = db.get(Exam, id_)
+    if exam and (exam.exam_date, exam.shift) != (body.exam_date, body.shift):
+        if db.scalar(select(func.count()).select_from(Allocation).where(Allocation.exam_id == id_)):
+            raise HTTPException(
+                400, "This exam is already allocated. Clear its slot before changing the date or shift."
+            )
+    return row(_update(db, Exam, id_, _data(body), "exam"), *EXAM_COLS)
 
 
 @app.delete("/api/exams/{id_}", dependencies=admin)
@@ -233,9 +295,10 @@ async def import_table(table: str, file: UploadFile = File(...), db: Session = D
 
 @app.get("/api/stats", dependencies=admin)
 def stats(db: Session = Depends(get_db)):
-    count = lambda m: db.scalar(select(func.count()).select_from(m))  # noqa: E731
+    count = lambda m, *w: db.scalar(select(func.count()).select_from(m).where(*w))  # noqa: E731
     return {
         "students": count(Student),
+        "ineligible": count(Student, Student.eligible.is_(False)),
         "rooms": count(Room),
         "faculty": count(Faculty),
         "exams": count(Exam),
@@ -281,7 +344,10 @@ def allocate(body: AllocateIn, db: Session = Depends(get_db)):
     if not exams:
         raise HTTPException(400, "No exams for the ticked departments on this date and shift.")
 
-    students = list(db.scalars(select(Student).where(Student.dept.in_(depts))))
+    in_depts = list(db.scalars(select(Student).where(Student.dept.in_(depts))))
+    students = [s for s in in_depts if s.eligible]
+    sits = {(e.dept, e.year, e.shift) for e in exams}
+    not_eligible = sorted(s.reg_no for s in in_depts if not s.eligible and (s.dept, s.year, s.shift) in sits)
     rooms = list(db.scalars(select(Room).order_by(Room.id)))
     faculty = list(db.scalars(select(Faculty).order_by(Faculty.staff_code)))
     # Duties from every other slot; this slot's old duties are about to be replaced.
@@ -314,8 +380,12 @@ def allocate(body: AllocateIn, db: Session = Depends(get_db)):
         db.add(Invigilation(faculty_id=f.id, room_id=room_id, exam_date=body.date, shift=body.shift))
     db.commit()
 
+    warnings = list(plan.warnings)
+    if not_eligible:
+        shown = ", ".join(not_eligible[:10]) + (" …" if len(not_eligible) > 10 else "")
+        warnings.append(f"{len(not_eligible)} student(s) marked not eligible were not seated: {shown}")
     summary = _slot_summary(db, body.date, body.shift)
-    summary["warnings"] = plan.warnings
+    summary["warnings"] = warnings
     summary["depts"] = depts
     return summary
 
@@ -323,6 +393,73 @@ def allocate(body: AllocateIn, db: Session = Depends(get_db)):
 @app.delete("/api/allocate", dependencies=admin)
 def clear_allocation(date_: date = Query(alias="date"), shift: int = Query(...), db: Session = Depends(get_db)):
     _clear_slot(db, date_, shift)
+    db.commit()
+    return {"ok": True}
+
+
+@app.put("/api/allocations/{id_}", dependencies=admin)
+def move_seat(id_: int, body: SeatMoveIn, db: Session = Depends(get_db)):
+    """Move one student to another room/seat in the same slot. An occupied seat is swapped."""
+    a = db.get(Allocation, id_)
+    if not a:
+        raise HTTPException(404, "Not found")
+    room = db.get(Room, body.room_id)
+    if not room:
+        raise HTTPException(404, "Room not found")
+    if body.seat_no > room.capacity:
+        raise HTTPException(400, f"{room.building} {room.room_no} has only {room.capacity} seats.")
+    other = db.scalar(
+        select(Allocation).where(
+            Allocation.exam_date == a.exam_date,
+            Allocation.shift == a.shift,
+            Allocation.room_id == room.id,
+            Allocation.seat_no == body.seat_no,
+        )
+    )
+    if other and other.id == a.id:
+        return {"ok": True, "swapped": None}
+    old_room, old_seat = a.room_id, a.seat_no
+    a.seat_no = -a.id  # step aside so the unique (room, slot, seat) check never trips mid-swap
+    db.flush()
+    swapped = None
+    if other:
+        swapped = other.student.reg_no
+        other.room_id, other.seat_no = old_room, old_seat
+        db.flush()
+    a.room_id, a.seat_no = room.id, body.seat_no
+    db.commit()
+    return {"ok": True, "swapped": swapped}
+
+
+@app.put("/api/invigilation", dependencies=admin)
+def set_invigilator(body: InvigilatorIn, db: Session = Depends(get_db)):
+    """Change (or remove, with faculty_id null) the invigilator of one room in a slot."""
+    if not db.get(Room, body.room_id):
+        raise HTTPException(404, "Room not found")
+    slot = (Invigilation.exam_date == body.date, Invigilation.shift == body.shift)
+    current = db.scalar(select(Invigilation).where(*slot, Invigilation.room_id == body.room_id))
+    if body.faculty_id is None:
+        if current:
+            db.delete(current)
+            db.commit()
+        return {"ok": True}
+    if not db.get(Faculty, body.faculty_id):
+        raise HTTPException(404, "Faculty not found")
+    busy = db.scalar(
+        select(Invigilation).where(
+            *slot, Invigilation.faculty_id == body.faculty_id, Invigilation.room_id != body.room_id
+        )
+    )
+    if busy:
+        raise HTTPException(
+            400, f"{busy.faculty.name} already invigilates {busy.room.building} {busy.room.room_no} in this slot."
+        )
+    if current:
+        current.faculty_id = body.faculty_id
+    else:
+        db.add(
+            Invigilation(faculty_id=body.faculty_id, room_id=body.room_id, exam_date=body.date, shift=body.shift)
+        )
     db.commit()
     return {"ok": True}
 
@@ -336,6 +473,7 @@ def _slot_summary(db: Session, d: date, shift: int):
             {
                 "building": r["building"],
                 "room_no": r["room_no"],
+                "floor": r["floor"],
                 "capacity": r["capacity"],
                 "filled": len(r["seats"]),
                 "by_dept": dict(sorted(by_dept.items(), key=lambda kv: dept_sort_key(kv[0]))),
@@ -365,13 +503,16 @@ def _report(db: Session, d: date, shift: int):
             select(Invigilation).where(Invigilation.exam_date == d, Invigilation.shift == shift)
         )
     }
+    times = next(((a.exam.start_time, a.exam.end_time) for a in allocs if a.exam.start_time), ("", ""))
     rooms = {}
     for a in allocs:
         r = rooms.setdefault(
             a.room_id,
             {
+                "room_id": a.room_id,
                 "building": a.room.building,
                 "room_no": a.room.room_no,
+                "floor": a.room.floor,
                 "capacity": a.room.capacity,
                 "invigilator": None,
                 "seats": [],
@@ -379,6 +520,7 @@ def _report(db: Session, d: date, shift: int):
         )
         r["seats"].append(
             {
+                "id": a.id,
                 "seat_no": a.seat_no,
                 "reg_no": a.student.reg_no,
                 "name": a.student.name,
@@ -391,8 +533,33 @@ def _report(db: Session, d: date, shift: int):
     for room_id, r in rooms.items():
         f = invig.get(room_id)
         if f:
-            r["invigilator"] = {"staff_code": f.staff_code, "name": f.name, "dept": f.dept}
-    return {"date": d, "shift": shift, "rooms": list(rooms.values())}
+            r["invigilator"] = {"id": f.id, "staff_code": f.staff_code, "name": f.name, "dept": f.dept}
+
+    # Every room's status in this slot, so the exam cell can see which halls are full, partly used or free.
+    occupancy = []
+    for room in db.scalars(select(Room).order_by(Room.id)):
+        filled = len(rooms[room.id]["seats"]) if room.id in rooms else 0
+        f = invig.get(room.id)
+        occupancy.append(
+            {
+                "room_id": room.id,
+                "building": room.building,
+                "room_no": room.room_no,
+                "floor": room.floor,
+                "capacity": room.capacity,
+                "filled": filled,
+                "status": "Full" if filled >= room.capacity else ("Empty" if filled == 0 else "Partly filled"),
+                "invigilator": f.name if f else None,
+            }
+        )
+    return {
+        "date": d,
+        "shift": shift,
+        "start_time": times[0],
+        "end_time": times[1],
+        "rooms": list(rooms.values()),
+        "occupancy": occupancy,
+    }
 
 
 @app.get("/api/report", dependencies=admin)
@@ -400,29 +567,59 @@ def report(date_: date = Query(alias="date"), shift: int = Query(...), db: Sessi
     return _report(db, date_, shift)
 
 
-@app.get("/api/report/csv", dependencies=admin)
-def report_csv(date_: date = Query(alias="date"), shift: int = Query(...), db: Session = Depends(get_db)):
-    data = _report(db, date_, shift)
+CSV_HEADER = [
+    "date", "shift", "start_time", "end_time", "building", "floor", "room_no", "seat_no", "reg_no", "name",
+    "dept", "year", "subject_code", "subject_name", "invigilator_code", "invigilator_name",
+]
+
+
+def _csv_rows(db: Session, start: date, end: date, shift: int | None = None):
+    stmt = select(Allocation).where(Allocation.exam_date >= start, Allocation.exam_date <= end)
+    if shift is not None:
+        stmt = stmt.where(Allocation.shift == shift)
+    stmt = stmt.order_by(Allocation.exam_date, Allocation.shift, Allocation.room_id, Allocation.seat_no)
+    invig = {
+        (i.exam_date, i.shift, i.room_id): i.faculty
+        for i in db.scalars(
+            select(Invigilation).where(Invigilation.exam_date >= start, Invigilation.exam_date <= end)
+        )
+    }
+    out = []
+    for a in db.scalars(stmt):
+        f = invig.get((a.exam_date, a.shift, a.room_id))
+        out.append([
+            a.exam_date, a.shift, a.exam.start_time, a.exam.end_time, a.room.building, a.room.floor,
+            a.room.room_no, a.seat_no, a.student.reg_no, a.student.name, a.student.dept, a.student.year,
+            a.exam.subject_code, a.exam.subject_name, f.staff_code if f else "", f.name if f else "",
+        ])
+    return out
+
+
+def _csv_response(rows, name: str):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(
-        ["date", "shift", "building", "room_no", "seat_no", "reg_no", "name", "dept", "year",
-         "subject_code", "subject_name", "invigilator_code", "invigilator_name"]
-    )
-    for r in data["rooms"]:
-        inv = r["invigilator"] or {}
-        for s in r["seats"]:
-            w.writerow(
-                [date_, shift, r["building"], r["room_no"], s["seat_no"], s["reg_no"], s["name"],
-                 s["dept"], s["year"], s["subject_code"], s["subject_name"],
-                 inv.get("staff_code", ""), inv.get("name", "")]
-            )
-    name = f"allocation_{date_}_shift{shift}.csv"
+    w.writerow(CSV_HEADER)
+    w.writerows(rows)
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
+
+
+@app.get("/api/report/csv", dependencies=admin)
+def report_csv(date_: date = Query(alias="date"), shift: int = Query(...), db: Session = Depends(get_db)):
+    return _csv_response(_csv_rows(db, date_, date_, shift), f"allocation_{date_}_shift{shift}.csv")
+
+
+@app.get("/api/export/csv", dependencies=admin)
+def export_range(
+    start: date = Query(alias="from"), end: date = Query(alias="to"), db: Session = Depends(get_db)
+):
+    """All seats in a date range, e.g. one day or a whole month of exams."""
+    if end < start:
+        raise HTTPException(400, "The 'to' date is before the 'from' date.")
+    return _csv_response(_csv_rows(db, start, end), f"allocation_{start}_to_{end}.csv")
 
 
 # ---------- public lookups ----------
@@ -442,9 +639,12 @@ def student_lookup(reg_no: str, db: Session = Depends(get_db)):
             {
                 "date": a.exam_date,
                 "shift": a.shift,
+                "start_time": a.exam.start_time,
+                "end_time": a.exam.end_time,
                 "subject_code": a.exam.subject_code,
                 "subject_name": a.exam.subject_name,
                 "building": a.room.building,
+                "floor": a.room.floor,
                 "room_no": a.room.room_no,
                 "seat_no": a.seat_no,
             }
@@ -462,27 +662,37 @@ def faculty_lookup(staff_code: str, db: Session = Depends(get_db)):
         select(Invigilation).where(Invigilation.faculty_id == f.id).order_by(Invigilation.exam_date, Invigilation.shift)
     ).all()
     subjects = defaultdict(set)
+    times = {}
     if duties:
-        for room_id, d, sh, code in db.execute(
-            select(Allocation.room_id, Allocation.exam_date, Allocation.shift, Exam.subject_code)
+        for room_id, d, sh, code, st, et in db.execute(
+            select(
+                Allocation.room_id, Allocation.exam_date, Allocation.shift, Exam.subject_code,
+                Exam.start_time, Exam.end_time,
+            )
             .join(Exam, Exam.id == Allocation.exam_id)
             .where(Allocation.room_id.in_({x.room_id for x in duties}))
             .distinct()
         ):
             subjects[(room_id, d, sh)].add(code)
-    return {
-        "faculty": row(f, *FACULTY_COLS),
-        "duties": [
+            if st:
+                times.setdefault((room_id, d, sh), (st, et))
+    out = []
+    for x in duties:
+        key = (x.room_id, x.exam_date, x.shift)
+        st, et = times.get(key, ("", ""))
+        out.append(
             {
                 "date": x.exam_date,
                 "shift": x.shift,
+                "start_time": st,
+                "end_time": et,
                 "building": x.room.building,
+                "floor": x.room.floor,
                 "room_no": x.room.room_no,
-                "subjects": sorted(subjects[(x.room_id, x.exam_date, x.shift)]),
+                "subjects": sorted(subjects[key]),
             }
-            for x in duties
-        ],
-    }
+        )
+    return {"faculty": row(f, *FACULTY_COLS), "duties": out}
 
 
 # ---------- frontend (production build) ----------

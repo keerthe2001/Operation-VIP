@@ -43,3 +43,25 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def add_missing_columns(engine) -> None:
+    """Add columns introduced after a database was created (create_all only makes new tables)."""
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = col.type.compile(engine.dialect)
+                sql = f"ALTER TABLE {table.name} ADD COLUMN {col.name} {ddl}"
+                if col.server_default is not None:
+                    arg = col.server_default.arg
+                    lit = f"'{arg}'" if isinstance(arg, str) else str(arg.compile(dialect=engine.dialect))
+                    sql += f" NOT NULL DEFAULT {lit}"
+                conn.execute(text(sql))

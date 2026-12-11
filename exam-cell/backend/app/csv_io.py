@@ -32,22 +32,49 @@ def _date(v):
     return date.fromisoformat(_text(v))
 
 
-# table -> (model, {column: parser}, key columns used to update an existing row)
+def _opt(v):
+    return (v or "").strip()
+
+
+def _time(v):
+    v = (v or "").strip()
+    if not v:
+        return ""
+    h, _, m = v.partition(":")
+    if not (h.isdigit() and m.isdigit() and int(h) < 24 and int(m) < 60):
+        raise ValueError(f"time must be HH:MM, got {v!r}")
+    return f"{int(h):02d}:{int(m):02d}"
+
+
+def _bool(v):
+    v = (v or "").strip().lower()
+    if v in ("", "1", "y", "yes", "true", "eligible"):
+        return True
+    if v in ("0", "n", "no", "false", "not eligible", "detained"):
+        return False
+    raise ValueError(f"eligible must be yes or no, got {v!r}")
+
+
+# table -> (model, {required column: parser}, key columns used to update an existing row,
+#           {optional column: parser})
 TABLES = {
     "students": (
         Student,
         {"reg_no": _upper, "name": _text, "dept": _upper, "year": _int, "shift": _int},
         ("reg_no",),
+        {"eligible": _bool},
     ),
     "rooms": (
         Room,
         {"building": _text, "room_no": _text, "capacity": _int},
         ("building", "room_no"),
+        {"floor": _opt},
     ),
     "faculty": (
         Faculty,
         {"staff_code": _upper, "name": _text, "dept": _upper},
         ("staff_code",),
+        {},
     ),
     "exams": (
         Exam,
@@ -60,13 +87,14 @@ TABLES = {
             "shift": _int,
         },
         ("subject_code", "exam_date", "shift"),
+        {"start_time": _time, "end_time": _time},
     ),
 }
 
 
 def import_csv(db: Session, table: str, text: str) -> dict:
     """Insert new rows and update rows that match on the table's key. Commits."""
-    model, columns, keys = TABLES[table]
+    model, columns, keys, optional = TABLES[table]
     reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
     if reader.fieldnames is None:
         return {"inserted": 0, "updated": 0, "errors": ["The file is empty."]}
@@ -83,6 +111,8 @@ def import_csv(db: Session, table: str, text: str) -> dict:
             continue
         try:
             values = {c: parse(row.get(c)) for c, parse in columns.items()}
+            # Optional columns are only touched when the file has them.
+            values.update({c: parse(row.get(c)) for c, parse in optional.items() if c in header})
         except ValueError as e:
             errors.append(f"Line {line_no}: {e}")
             continue
