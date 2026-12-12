@@ -203,11 +203,15 @@ def read_xlsx_rows(data: bytes) -> list[list[str]]:
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     rows: list[list[str]] = []
     for ws in wb.worksheets:
+        if re.match(r"^\s*(instructions?|read ?me|help|notes?|lists?)\b", ws.title, re.I):
+            continue  # guidance sheets, e.g. in the import templates
         for r in ws.iter_rows(values_only=True):
             cells = []
             for v in r:
                 if v is None:
                     cells.append("")
+                elif hasattr(v, "hour") and not hasattr(v, "year"):  # a time of day
+                    cells.append(v.strftime("%H:%M"))
                 elif hasattr(v, "strftime"):
                     cells.append(v.strftime("%Y-%m-%d") if not hasattr(v, "hour") or (v.hour, v.minute) == (0, 0) else v.strftime("%H:%M"))
                 elif isinstance(v, float) and v.is_integer():

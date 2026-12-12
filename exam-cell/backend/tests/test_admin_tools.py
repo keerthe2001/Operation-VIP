@@ -204,3 +204,37 @@ def test_serial_gap_repair():
     out = importer._fill_serial_gaps(anchors)
     assert [a[1] for a in out] == [20, 21, 22, 23, 24, 25, 26]
     assert out[2][0] == pytest.approx(300)
+
+
+@pytest.mark.parametrize("table", ["students", "rooms", "faculty", "exams"])
+def test_filled_template_imports(client, auth, table):
+    import datetime
+    from openpyxl import load_workbook
+
+    from app.templates_xlsx import TEMPLATES
+
+    r = client.get(f"/api/import/template/{table}", headers=auth)
+    assert r.status_code == 200
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames[1] == "Instructions"
+    ws = wb.worksheets[0]
+    cols = [c[0] for c in TEMPLATES[table]["cols"]]
+    assert [c.value for c in ws[1]] == cols
+    filled = {
+        "students": [["26XYZ001", "Asha R", "BCA", 1, 2, "no"], ["26XYZ002", "Ravi K", "BCOM", 2, 1, None]],
+        "rooms": [["Annexe", "A1", 24, "First floor"], ["Annexe", "A2", 30, None]],
+        "faculty": [[None, "Dr. Zubair Quentin", "BCOM", "HOD", "M.Com"], ["T900", "Mr. S. Ram", "BCA", None, None]],
+        "exams": [["ZZ101", "Statistics", "BSC", 1, datetime.date(2026, 12, 21), 1, datetime.time(9, 30), datetime.time(12, 30)],
+                  ["ZZ102", "Accounts", "BCOM", 2, "22-12-2026", 2, None, None]],
+    }[table]
+    for n, row in enumerate(filled, start=2):
+        for c, v in enumerate(row, start=1):
+            ws.cell(row=n, column=c, value=v)
+    buf = io.BytesIO()
+    wb.save(buf)
+    p = preview(client, auth, table, "filled.xlsx", buf.getvalue()).json()
+    assert [c["field"] for c in p["columns"]] == cols
+    assert len(p["rows"]) == 2
+    rows = [dict(zip(cols, r["cells"])) for r in p["rows"]]
+    out = client.post(f"/api/import/{table}/commit", json={"rows": rows, "dry_run": False}, headers=auth).json()
+    assert out["inserted"] == 2 and out["errors"] == 0, out

@@ -324,17 +324,17 @@ def export_xlsx(body: XlsxIn):
 
 
 @router.get("/api/import/template/{table}", dependencies=admin)
-def import_template(table: str):
-    if table not in importer.FIELDS:
+def import_template(table: str, db: Session = Depends(get_db)):
+    from .templates_xlsx import TEMPLATES, build_template
+
+    if table not in TEMPLATES:
         raise HTTPException(404, "Unknown table")
-    fields = importer.FIELDS[table]
-    examples = {
-        "students": ["26BCA001", "Asha R", "BCA", "1", "1", "yes"],
-        "rooms": ["Main Block", "101", "30", "Ground floor"],
-        "faculty": ["FAC001", "Dr. K. Priya", "BCOM", "Assistant Professor", "M.Com., Ph.D."],
-        "exams": ["BCA101", "Programming in C", "BCA", "1", "2026-12-15", "1", "09:30", "12:30"],
-    }[table]
-    return xlsx_response([f["name"] for f in fields], [examples], f"{table}_template.xlsx", table)
+    data = build_template(table, get_settings(db, PUBLIC_SETTINGS)["college_name"])
+    return StreamingResponse(
+        iter([data]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{TEMPLATES[table]["file"]}"'},
+    )
 
 
 # ---------- backup / restore ----------
