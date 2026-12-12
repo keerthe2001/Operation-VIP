@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, fmtDate, shiftLabel } from "../api.js";
+import { api, fmtDate, shiftLabel, useSettings } from "../api.js";
 import { DeptTag, Empty } from "../components.jsx";
 
 function QuickLookup({ title, text, placeholder, to, icon }) {
@@ -33,6 +33,7 @@ function QuickLookup({ title, text, placeholder, to, icon }) {
 }
 
 export default function Home() {
+  const brand = useSettings();
   const [exams, setExams] = useState(null);
   useEffect(() => {
     api.get("/exams").then(setExams).catch(() => setExams([]));
@@ -45,10 +46,10 @@ export default function Home() {
     <>
       <section className="hero">
         <div className="container hero-inner">
-          <p className="eyebrow">Examination Cell</p>
+          <p className="eyebrow">{brand.exam_cell_name}</p>
           <h1>Find your exam hall, seat and duty in seconds.</h1>
           <p className="hero-sub">
-            Seating plans and invigilation duties for every exam session at SSS Jain College,
+            Seating plans and invigilation duties for every exam session at {brand.college_name},
             published by the exam cell.
           </p>
         </div>

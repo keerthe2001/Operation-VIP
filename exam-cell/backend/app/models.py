@@ -1,6 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, true, Date, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -34,6 +34,8 @@ class Faculty(Base):
     staff_code: Mapped[str] = mapped_column(String(30), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(100))
     dept: Mapped[str] = mapped_column(String(20))
+    designation: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    qualification: Mapped[str] = mapped_column(String(150), default="", server_default="")
 
 
 class Exam(Base):
@@ -82,3 +84,19 @@ class Invigilation(Base):
 
     faculty: Mapped[Faculty] = relationship(lazy="joined")
     room: Mapped[Room] = relationship(lazy="joined")
+
+
+class Setting(Base):
+    """Key/value settings changed from the admin settings page (password hash, branding...)."""
+
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    action: Mapped[str] = mapped_column(String(60))
+    detail: Mapped[str] = mapped_column(Text, default="")

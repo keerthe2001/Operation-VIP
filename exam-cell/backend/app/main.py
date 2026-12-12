@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from . import db as dbmod
 from .allocation import AllocationError, dept_sort_key, plan_slot
+from .admin_api import log_action, router as admin_router
 from .auth import check_password, make_token, require_admin
 from .csv_io import TABLES, import_csv, seed_if_empty
 from .models import Allocation, Exam, Faculty, Invigilation, Room, Student
@@ -31,7 +32,8 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="SSS Jain College Exam Cell", lifespan=lifespan)
+app = FastAPI(title="Exam Cell", lifespan=lifespan)
+app.include_router(admin_router)
 get_db = dbmod.get_db
 admin = [Depends(require_admin)]
 
@@ -73,6 +75,8 @@ class FacultyIn(Clean):
     staff_code: str = Field(min_length=1, max_length=30)
     name: str = Field(min_length=1, max_length=100)
     dept: str = Field(min_length=1, max_length=20)
+    designation: str = Field(default="", max_length=100)
+    qualification: str = Field(default="", max_length=150)
 
 
 class ExamIn(Clean):
@@ -110,7 +114,7 @@ def row(obj, *cols):
 
 STUDENT_COLS = ("reg_no", "name", "dept", "year", "shift", "eligible")
 ROOM_COLS = ("building", "room_no", "floor", "capacity")
-FACULTY_COLS = ("staff_code", "name", "dept")
+FACULTY_COLS = ("staff_code", "name", "dept", "designation", "qualification")
 EXAM_COLS = ("subject_code", "subject_name", "dept", "year", "exam_date", "shift", "start_time", "end_time")
 UPPER = ("reg_no", "staff_code", "subject_code", "dept")
 
@@ -127,10 +131,14 @@ def _data(body: BaseModel) -> dict:
 
 
 @app.post("/api/login")
-def login(body: LoginIn):
-    if not check_password(body.password):
+def login(body: LoginIn, db: Session = Depends(get_db)):
+    if not check_password(db, body.password):
+        log_action(db, "Failed login", "")
+        db.commit()
         raise HTTPException(401, "Wrong password")
-    return {"token": make_token()}
+    log_action(db, "Admin login", "")
+    db.commit()
+    return {"token": make_token(db)}
 
 
 # ---------- CRUD ----------
@@ -144,8 +152,16 @@ def _commit(db: Session, what: str):
         raise HTTPException(409, f"That {what} already exists")
 
 
+def _label(obj) -> str:
+    for attr in ("reg_no", "staff_code", "subject_code"):
+        if hasattr(obj, attr):
+            return f"{getattr(obj, attr)} {getattr(obj, 'name', '') or getattr(obj, 'subject_name', '')}".strip()
+    return f"{getattr(obj, 'building', '')} {getattr(obj, 'room_no', '')}".strip()
+
+
 def _create(db: Session, obj, what: str):
     db.add(obj)
+    log_action(db, f"Added {obj.__tablename__.rstrip('s')}", _label(obj))
     _commit(db, what)
     return obj
 
@@ -156,6 +172,7 @@ def _update(db: Session, model, id_: int, data: dict, what: str):
         raise HTTPException(404, "Not found")
     for k, v in data.items():
         setattr(obj, k, v)
+    log_action(db, f"Edited {obj.__tablename__.rstrip('s')}", _label(obj))
     _commit(db, what)
     return obj
 
@@ -164,6 +181,7 @@ def _delete(db: Session, model, id_: int):
     obj = db.get(model, id_)
     if not obj:
         raise HTTPException(404, "Not found")
+    log_action(db, f"Deleted {obj.__tablename__.rstrip('s')}", _label(obj))
     db.delete(obj)
     db.commit()
     return {"ok": True}
@@ -287,7 +305,10 @@ async def import_table(table: str, file: UploadFile = File(...), db: Session = D
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise HTTPException(400, "The file must be a UTF-8 CSV")
-    return import_csv(db, table, text)
+    out = import_csv(db, table, text)
+    log_action(db, f"Imported {table} (CSV)", f"{out['inserted']} new, {out['updated']} updated")
+    db.commit()
+    return out
 
 
 # ---------- dashboard ----------
@@ -378,6 +399,7 @@ def allocate(body: AllocateIn, db: Session = Depends(get_db)):
         )
     for room_id, f in plan.invigilators.items():
         db.add(Invigilation(faculty_id=f.id, room_id=room_id, exam_date=body.date, shift=body.shift))
+    log_action(db, "Allocated", f"{body.date} shift {body.shift}: {len(plan.seats)} students, {', '.join(depts)}")
     db.commit()
 
     warnings = list(plan.warnings)
@@ -393,6 +415,7 @@ def allocate(body: AllocateIn, db: Session = Depends(get_db)):
 @app.delete("/api/allocate", dependencies=admin)
 def clear_allocation(date_: date = Query(alias="date"), shift: int = Query(...), db: Session = Depends(get_db)):
     _clear_slot(db, date_, shift)
+    log_action(db, "Cleared allocation", f"{date_} shift {shift}")
     db.commit()
     return {"ok": True}
 

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, fmtDate, shiftLabel, timeRange } from "../api.js";
+import { api, fmtDate, shiftLabel, timeRange, useSettings } from "../api.js";
 import { Alert, Crest, DeptTag, Empty, SearchBox } from "../components.jsx";
 
 export default function StudentPortal() {
+  const brand = useSettings();
   const [params, setParams] = useSearchParams();
   const q = params.get("q") || "";
   const [data, setData] = useState(null);
@@ -49,8 +50,8 @@ export default function StudentPortal() {
           <header className="slip-head print-only">
             <Crest size={40} />
             <div>
-              <h2>SSS Jain College</h2>
-              <p>Examination Cell · Exam Seat Slip</p>
+              <h2>{brand.college_name}</h2>
+              <p>{brand.exam_cell_name} · Exam Seat Slip</p>
             </div>
           </header>
           <div className="person">
@@ -123,7 +124,7 @@ export default function StudentPortal() {
                 </table>
               </div>
               <p className="slip-note print-only">
-                Bring this slip and your college ID card. Reach the hall 15 minutes before the exam starts.
+                {brand.slip_note}
               </p>
             </>
           )}

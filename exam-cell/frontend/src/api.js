@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 const TOKEN_KEY = "examcell_token";
 
 export const auth = {
@@ -98,3 +100,65 @@ export const timeRange = (start, end) =>
 
 /** "Main Block · Ground floor · Room 101" */
 export const place = (r) => [r.building, r.floor, `Room ${r.room_no}`].filter(Boolean).join(" · ");
+
+/** POST JSON and save the response as a file (e.g. an Excel export). */
+export async function downloadPost(path, body, filename) {
+  const res = await request("POST", path, { body, raw: true });
+  saveBlob(await res.blob(), filename);
+}
+
+export function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Rows to a CSV file, quoting where needed. */
+export function downloadCsv(headers, rows, filename) {
+  const q = (v) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const text = [headers, ...rows].map((r) => r.map(q).join(",")).join("\n");
+  saveBlob(new Blob(["﻿" + text], { type: "text/csv" }), filename);
+}
+
+// ---------- college branding (public settings) ----------
+
+const DEFAULT_SETTINGS = {
+  college_name: "SSS Jain College",
+  exam_cell_name: "Exam Cell",
+  tagline: "Exam room allocation & faculty duty system",
+  contact: "",
+  slip_note: "Bring this slip and your college ID card. Be seated 15 minutes before the exam starts.",
+};
+let settingsCache = DEFAULT_SETTINGS;
+let settingsLoaded = null;
+const listeners = new Set();
+
+export function loadSettings(force = false) {
+  if (!settingsLoaded || force) {
+    settingsLoaded = request("GET", "/settings/public")
+      .then((s) => {
+        settingsCache = { ...DEFAULT_SETTINGS, ...s };
+        listeners.forEach((fn) => fn(settingsCache));
+        document.title = `${settingsCache.college_name} · ${settingsCache.exam_cell_name}`;
+        return settingsCache;
+      })
+      .catch(() => settingsCache);
+  }
+  return settingsLoaded;
+}
+
+export function useSettings() {
+  const [s, setS] = useState(settingsCache);
+  useEffect(() => {
+    listeners.add(setS);
+    loadSettings();
+    return () => listeners.delete(setS);
+  }, []);
+  return s;
+}

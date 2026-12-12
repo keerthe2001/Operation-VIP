@@ -10,6 +10,7 @@ export default function AdminLayout() {
         <NavLink to="/admin/allocate">Allocate</NavLink>
         <NavLink to="/admin/reports">Reports</NavLink>
         <NavLink to="/admin/data">Manage data</NavLink>
+        <NavLink to="/admin/settings">Settings</NavLink>
         <button
           className="btn btn-ghost logout"
           onClick={() => {

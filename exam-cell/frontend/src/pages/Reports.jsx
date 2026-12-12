@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, fmtDate, shiftLabel, timeRange } from "../api.js";
+import { api, fmtDate, shiftLabel, timeRange, useSettings } from "../api.js";
 import { Alert, Crest, Empty } from "../components.jsx";
 
 function MoveRow({ seat, rooms, onSave, onCancel }) {
@@ -35,6 +35,7 @@ function MoveRow({ seat, rooms, onSave, onCancel }) {
 }
 
 export default function Reports() {
+  const brand = useSettings();
   const [params, setParams] = useSearchParams();
   const [slots, setSlots] = useState(null);
   const [report, setReport] = useState(null);
@@ -242,8 +243,8 @@ export default function Reports() {
               <header className="rp-head">
                 <Crest size={44} />
                 <div>
-                  <h2>SSS Jain College</h2>
-                  <p>Examination Cell · Seating Arrangement</p>
+                  <h2>{brand.college_name}</h2>
+                  <p>{brand.exam_cell_name} · Seating Arrangement</p>
                 </div>
               </header>
               <div className="rp-meta">
